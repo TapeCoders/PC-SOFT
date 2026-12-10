@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Jelly Jump Ultimate++</title>
+  <meta charset="utf-8" />
+  <style>
+    body { margin:0; overflow:hidden; background:#111; }
+    canvas { display:block; }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+/* ================= Canvas ================= */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let W = window.innerWidth;
+let H = window.innerHeight;
+canvas.width = W;
+canvas.height = H;
+
+window.addEventListener("resize", () => {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W;
+  canvas.height = H;
+});
+
+/* ================= Game State ================= */
+let gameState = "menu";
+let currentLevel = 0;
+let unlocked = 5;
+let enemiesEnabled = true;
+let noclip = false;
+let flyLock = false;
+
+const skins = [
+  { id: "green", name: "Green" },
+  { id: "blue", name: "Blue" },
+  { id: "red", name: "Red" },
+  { id: "purple", name: "Purple" },
+  { id: "yellow", name: "Yellow" },
+  { id: "black", name: "Black" },
+  { id: "stripes", name: "WAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+  { id: "dots", name: "Dots" },
+  { id: "rainbow", name: "Rainbow" }
+];
+let currentSkinIndex = 0;
+
+/* ================= Player ================= */
+const player = {
+  x: 0, y: 0,
+  w: 40, h: 40,
+  dx: 0, dy: 0,
+  gravity: 0.6,
+  jump: -12,
+  grounded: false,
+  blinking: false,
+  eyeLookX: 0,
+  eyeLookY: 0
+};
+
+/* ================= Clouds ================= */
+const clouds = Array.from({ length: 7 }, () => ({
+  x: Math.random() * W,
+  y: Math.random() * H * 0.4,
+  speed: 0.2 + Math.random() * 0.3
+}));
+
+/* ================= Levels ================= */
+const levels = [];
+
+function generateLevels() {
+  levels.length = 0;
+  for (let i = 0; i < 30; i++) {
+    let lvl = {
+      platforms: [],
+      enemies: [],
+      goal: { x: 0, y: 0, w: 30, h: 40 }
+    };
+
+    const startW = Math.max(W * 0.25, 200);
+    const startX = W * 0.1;
+    const startY = H * 0.75;
+
+    lvl.platforms.push({ x: startX, y: startY, w: startW, h: 50 });
+
+    if (i === 0) {
+      player.x = startX + 20;
+      player.y = startY - player.h - 2;
+    }
+
+    let count = 3 + Math.floor(i / 3);
+
+    for (let j = 0; j < count; j++) {
+      let x = W * 0.2 + j * W * 0.12;
+      let y = H * 0.6 - j * 25 - Math.random() * 20;
+
+      let moving = Math.random() < 0.25;
+
+      lvl.platforms.push({
+        x, y,
+        w: W * 0.1,
+        h: 20,
+        move: moving,
+        dir: 1
+      });
+
+      if (Math.random() < 0.35) {
+        lvl.enemies.push({
+          x,
+          y: y - 30,
+          w: 30,
+          h: 30,
+          dx: (Math.random() < 0.5 ? -1 : 1) * 1.5
+        });
+      }
+    }
+
+    let last = lvl.platforms[lvl.platforms.length - 1];
+    lvl.goal.x = last.x + 20;
+    lvl.goal.y = last.y - 60;
+
+    levels.push(lvl);
+  }
+}
+
+generateLevels();
+let levelData = levels[0];
+
+/* ================= Input ================= */
+const keys = {};
+document.addEventListener("keydown", e => {
+  // Use e.key for compatibility: " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"
+  keys[e.key] = true;
+  if (e.key === "Escape") gameState = "menu";
+});
+document.addEventListener("keyup", e => {
+  keys[e.key] = false;
+});
+
+/* ================= Click Handling ================= */
+canvas.addEventListener("click", e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  if (gameState === "menu") handleMenuClick(mx, my);
+  else if (gameState === "playing") handleGameClick(mx, my);
+});
+
+function handleMenuClick(mx, my) {
+  const bw = 100;
+  const bh = 40;
+
+  // Noclip toggle
+  const noclipX = W * 0.1;
+  const noclipY = H * 0.8;
+  const toggleW = 160;
+  const toggleH = 40;
+
+  if (mx > noclipX && mx < noclipX + toggleW && my > noclipY && my < noclipY + toggleH) {
+    noclip = !noclip;
+    return;
+  }
+
+  // Enemy toggle
+  const enemyX = W * 0.1 + 200;
+  const enemyY = H * 0.8;
+
+  if (mx > enemyX && mx < enemyX + toggleW && my > enemyY && my < enemyY + toggleH) {
+    enemiesEnabled = !enemiesEnabled;
+    return;
+  }
+
+  // Skin button
+  const skinX = W * 0.1 + 400;
+  const skinY = H * 0.8;
+  if (mx > skinX && mx < skinX + toggleW && my > skinY && my < skinY + toggleH) {
+    currentSkinIndex = (currentSkinIndex + 1) % skins.length;
+    return;
+  }
+
+  // Level buttons
+  levels.forEach((_, i) => {
+    let col = i % 5;
+    let row = Math.floor(i / 5);
+
+    let startX = W * 0.1;
+    let startY = H * 0.2;
+
+    let bx = startX + col * (bw + 20);
+    let by = startY + row * (bh + 20);
+
+    if (mx > bx && mx < bx + bw && my > by && my < by + bh) {
+      if (i <= unlocked - 1) startLevel(i);
+    }
+  });
+}
+
+function handleGameClick(mx, my) {
+  // Lock button (top-right)
+  const lockW = 120;
+  const lockH = 35;
+  const lockX = W - lockW - 20;
+  const lockY = 20;
+
+  if (mx > lockX && mx < lockX + lockW && my > lockY && my < lockY + lockH) {
+    flyLock = !flyLock;
+  }
+}
+
+/* ================= Start Level ================= */
+function startLevel(i) {
+  currentLevel = i;
+  levelData = levels[i];
+
+  const start = levelData.platforms[0];
+  player.x = start.x + 20;
+  player.y = start.y - player.h - 2;
+  player.dx = 0;
+  player.dy = 0;
+  player.grounded = false;
+  flyLock = false;
+
+  gameState = "playing";
+}
+
+/* ================= Update ================= */
+function update() {
+  if (gameState !== "playing") return;
+
+  // Clouds
+  clouds.forEach(c => {
+    c.x += c.speed;
+    if (c.x > W + 60) {
+      c.x = -60;
+      c.y = Math.random() * H * 0.4;
+    }
+  });
+
+  // Moving platforms
+  levelData.platforms.forEach(p => {
+    if (p.move) {
+      p.x += p.dir * 1.5;
+      if (p.x < 0 || p.x + p.w > W) p.dir *= -1;
+    }
+  });
+
+  // Enemies
+  if (enemiesEnabled) {
+    levelData.enemies.forEach(e => {
+      e.x += e.dx;
+      if (e.x < 0 || e.x + e.w > W) e.dx *= -1;
+    });
+  }
+
+  // Blink + eye tracking (simple)
+  const t = Date.now() / 1000;
+  const blinkPhase = Math.floor(t % 5) === 0 && (t * 10 % 1 < 0.5);
+  player.blinking = blinkPhase;
+
+  player.eyeLookX = player.dx * 0.4;
+  player.eyeLookY = Math.min(3, Math.max(-3, player.dy * 0.1));
+
+  // Movement (horizontal)
+  // If flyLock is ON we freeze horizontal movement as well (per request)
+  if (flyLock) {
+    player.dx = 0;
+  } else {
+    player.dx = keys["ArrowLeft"] ? -5 : keys["ArrowRight"] ? 5 : 0;
+  }
+
+  // Normal jump (when noclip is OFF)
+  if (!noclip && keys[" "] && player.grounded && !flyLock) {
+    player.dy = player.jump;
+    player.grounded = false;
+  }
+
+  // Noclip flight: SPACE = up, DOWN arrow = down
+  if (noclip && !flyLock) {
+    if (keys[" "]) {
+      player.dy = -6; // fly up
+    } else if (keys["ArrowDown"]) {
+      player.dy = 6;  // descend
+    } else {
+      // gentle slow down when no vertical input in noclip
+      player.dy *= 0.95;
+    }
+  }
+
+  // Gravity / lock when not noclip
+  if (flyLock) {
+    player.dy = 0;
+  } else {
+    if (!noclip) {
+      player.dy += player.gravity;
+    }
+  }
+
+  player.x += player.dx;
+  player.y += player.dy;
+  player.grounded = false;
+
+  // Platform collision (disabled in noclip)
+  if (!noclip) {
+    levelData.platforms.forEach(p => {
+      if (
+        player.x < p.x + p.w &&
+        player.x + player.w > p.x &&
+        player.y + player.h > p.y &&
+        player.y + player.h < p.y + 25 &&
+        player.dy > 0
+      ) {
+        player.y = p.y - player.h;
+        player.dy = 0;
+        player.grounded = true;
+      }
+    });
+  }
+
+  // Enemy collision (disabled in noclip)
+  if (enemiesEnabled && !noclip) {
+    levelData.enemies.forEach(e => {
+      if (
+        player.x < e.x + e.w &&
+        player.x + player.w > e.x &&
+        player.y < e.y + e.h &&
+        player.y + player.h > e.y
+      ) {
+        if (player.dy > 0 && player.y + player.h - 10 < e.y) {
+          e.x = -999;
+          player.dy = -8;
+        } else {
+          startLevel(currentLevel);
+        }
+      }
+    });
+  }
+
+  // Goal
+  let g = levelData.goal;
+  if (
+    player.x + player.w > g.x - 10 &&
+    player.x < g.x + g.w + 10 &&
+    player.y + player.h > g.y - 60 &&
+    player.y < g.y + g.h + 20
+  ) {
+    if (currentLevel + 1 >= unlocked && unlocked < levels.length) {
+      unlocked = currentLevel + 2;
+    }
+    gameState = "menu";
+    return;
+  }
+
+  // Fall reset (only if not locked)
+  if (!flyLock && player.y > H) {
+    startLevel(currentLevel);
+  }
+
+  // Keep player inside horizontal bounds
+  if (player.x < -player.w) player.x = -player.w;
+  if (player.x > W) player.x = W;
+}
+
+/* ================= Draw Helpers ================= */
+function drawCloud(c) {
+  ctx.fillStyle = "white";
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, 22, 0, Math.PI * 2);
+  ctx.arc(c.x + 28, c.y + 8, 22, 0, Math.PI * 2);
+  ctx.arc(c.x - 28, c.y + 8, 22, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawGoal(g) {
+  ctx.save();
+  ctx.translate(g.x, g.y);
+  ctx.fillStyle = "black";
+  ctx.fillRect(0, -40, 4, 40);
+
+  ctx.fillStyle = "yellow";
+  ctx.fillRect(4, -40 + Math.sin(Date.now() / 300) * 3, 22, 15);
+  ctx.restore();
+}
+
+function getSkinFill(x, y, w, h) {
+  const skin = skins[currentSkinIndex];
+  if (!skin) return "#32ff32";
+
+  switch (skin.id) {
+    case "green": return "#32ff32";
+    case "blue": return "#3498db";
+    case "red": return "#e74c3c";
+    case "purple": return "#9b59b6";
+    case "yellow": return "#f1c40f";
+    case "black": return "#2c3e50";
+    case "stripes":
+      // vertical stripes gradient (used as fill style)
+      const stripeGrad = ctx.createLinearGradient(x, y, x + w, y);
+      stripeGrad.addColorStop(0, "#32ff32");
+      stripeGrad.addColorStop(0.25, "#3498db");
+      stripeGrad.addColorStop(0.5, "#32ff32");
+      stripeGrad.addColorStop(0.75, "#3498db");
+      stripeGrad.addColorStop(1, "#32ff32");
+      return stripeGrad;
+    case "dots":
+      const patternCanvas = document.createElement("canvas");
+      patternCanvas.width = 20;
+      patternCanvas.height = 20;
+      const pctx = patternCanvas.getContext("2d");
+      pctx.fillStyle = "#32ff32";
+      pctx.fillRect(0, 0, 20, 20);
+      pctx.fillStyle = "#ffffff";
+      pctx.beginPath();
+      pctx.arc(5, 5, 3, 0, Math.PI * 2);
+      pctx.arc(15, 10, 3, 0, Math.PI * 2);
+      pctx.arc(8, 15, 3, 0, Math.PI * 2);
+      pctx.fill();
+      return ctx.createPattern(patternCanvas, "repeat");
+    case "rainbow":
+      const grad = ctx.createLinearGradient(x, y, x + w, y + h);
+      grad.addColorStop(0, "#e74c3c");
+      grad.addColorStop(0.2, "#f1c40f");
+      grad.addColorStop(0.4, "#2ecc71");
+      grad.addColorStop(0.6, "#3498db");
+      grad.addColorStop(0.8, "#9b59b6");
+      grad.addColorStop(1, "#e74c3c");
+      return grad;
+    default:
+      return "#32ff32";
+  }
+}
+
+function drawJelly() {
+  const moving = player.dx !== 0 || !player.grounded;
+  const stretch = moving ? Math.max(-10, Math.min(10, player.dy)) : 0;
+
+  const w = player.w + stretch;
+  const h = player.h - stretch;
+  const x = player.x;
+  const y = player.y;
+
+  const fill = getSkinFill(x, y, w, h);
+  ctx.fillStyle = fill;
+
+  ctx.beginPath();
+  ctx.moveTo(x, y + h);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w, y + h / 2);
+
+  ctx.quadraticCurveTo(
+    x + w / 2,
+    y - 10 + (moving ? Math.sin(Date.now() / 120) * 5 : 0),
+    x,
+    y + h / 2
+  );
+
+  ctx.closePath();
+  ctx.fill();
+
+  const eyeR = 6;
+  const ex1 = x + w * 0.3 + player.eyeLookX;
+  const ex2 = x + w * 0.7 + player.eyeLookX;
+  const ey = y + h * 0.3 + player.eyeLookY;
+
+  ctx.fillStyle = "black";
+
+  if (player.blinking) {
+    ctx.fillRect(ex1 - eyeR, ey, eyeR * 2, 2);
+    ctx.fillRect(ex2 - eyeR, ey, eyeR * 2, 2);
+  } else {
+    ctx.beginPath();
+    ctx.arc(ex1, ey, eyeR, 0, Math.PI * 2);
+    ctx.arc(ex2, ey, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* ================= Draw Screens ================= */
+function drawMenu() {
+  ctx.fillStyle = "#111";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "white";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+
+  ctx.font = "32px Arial";
+  ctx.fillText("Jelly Jump Ultimate++", W * 0.1, H * 0.05);
+
+  ctx.font = "16px Arial";
+
+  const bw = 100;
+  const bh = 40;
+
+  levels.forEach((_, i) => {
+    let col = i % 5;
+    let row = Math.floor(i / 5);
+
+    let startX = W * 0.1;
+    let startY = H * 0.2;
+
+    let bx = startX + col * (bw + 20);
+    let by = startY + row * (bh + 20);
+
+    ctx.fillStyle = i <= unlocked - 1 ? "#555" : "#333";
+    ctx.fillRect(bx, by, bw, bh);
+
+    ctx.fillStyle = "white";
+    ctx.fillText(i + 1, bx + 40, by + 12);
+  });
+
+  // Noclip toggle
+  ctx.fillStyle = noclip ? "#3498db" : "#555";
+  ctx.fillRect(W * 0.1, H * 0.8, 160, 40);
+  ctx.fillStyle = "white";
+  ctx.fillText(noclip ? "NOCLIP ON" : "NOCLIP OFF", W * 0.1 + 10, H * 0.8 + 10);
+
+  // Enemy toggle
+  ctx.fillStyle = enemiesEnabled ? "#2ecc71" : "#e74c3c";
+  ctx.fillRect(W * 0.1 + 200, H * 0.8, 160, 40);
+  ctx.fillStyle = "white";
+  ctx.fillText(enemiesEnabled ? "Enemies ON" : "Enemies OFF", W * 0.1 + 210, H * 0.8 + 10);
+
+  // Skin button
+  ctx.fillStyle = "#555";
+  ctx.fillRect(W * 0.1 + 400, H * 0.8, 160, 40);
+  ctx.fillStyle = "white";
+  ctx.fillText("Skin: " + skins[currentSkinIndex].name, W * 0.1 + 410, H * 0.8 + 10);
+
+  ctx.fillText("ESC = back to menu, SPACE = jump/fly, arrows = move (DOWN = descend in noclip)", W * 0.1, H * 0.93);
+}
+
+function drawGame() {
+  ctx.fillStyle = "#87CEEB";
+  ctx.fillRect(0, 0, W, H);
+
+  clouds.forEach(drawCloud);
+
+  ctx.fillStyle = "#6b4a2b";
+  levelData.platforms.forEach(p => {
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+  });
+
+  if (enemiesEnabled) {
+    ctx.fillStyle = "red";
+    levelData.enemies.forEach(e => {
+      ctx.fillRect(e.x, e.y, e.w, e.h);
+    });
+  }
+
+  drawGoal(levelData.goal);
+  drawJelly();
+
+  // HUD
+  ctx.fillStyle = "black";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.font = "16px Arial";
+  ctx.fillText("ESC = Menu", 10, 10);
+
+  // Lock button
+  const lockW = 120;
+  const lockH = 35;
+  const lockX = W - lockW - 20;
+  const lockY = 20;
+
+  ctx.fillStyle = flyLock ? "#f1c40f" : "#555";
+  ctx.fillRect(lockX, lockY, lockW, lockH);
+  ctx.fillStyle = "white";
+  ctx.fillText(flyLock ? "LOCK ON" : "LOCK OFF", lockX + 15, lockY + 10);
+
+  // Noclip indicator
+  ctx.fillStyle = noclip ? "#3498db" : "#555";
+  ctx.fillRect(lockX, lockY + lockH + 10, lockW, lockH - 10);
+  ctx.fillStyle = "white";
+  ctx.fillText(noclip ? "NOCLIP" : "NOCLIP OFF", lockX + 15, lockY + lockH + 15);
+}
+
+/* ================= Main Loop ================= */
+function loop() {
+  update();
+  if (gameState === "menu") drawMenu();
+  else drawGame();
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
